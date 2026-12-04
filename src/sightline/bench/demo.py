@@ -266,7 +266,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--output", type=Path, default=Path("runs/demo"))
     parser.add_argument(
-        "--dense", action="store_true", help="enable dense two-view surface evidence"
+        "--dense",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="dense two-view surface evidence (on, as in every run)",
     )
     parser.add_argument("--frames", type=int, default=72)
     parser.add_argument("--width", type=int, default=640)

@@ -8,7 +8,6 @@ of general accuracy.
 
 from __future__ import annotations
 
-import argparse
 import json
 import platform
 from pathlib import Path
@@ -189,25 +188,3 @@ def write_score(
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(score, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return score
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="sightline truth", description="Score a result archive against withheld truth."
-    )
-    parser.add_argument("result", type=Path)
-    parser.add_argument("--truth", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=None)
-    arguments = parser.parse_args(argv)
-    score = score_archive(arguments.result, arguments.truth)
-    if arguments.output is not None:
-        arguments.output.parent.mkdir(parents=True, exist_ok=True)
-        arguments.output.write_text(
-            json.dumps(score, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-    print(json.dumps(score, indent=2, sort_keys=True))
-    return 0
-
-
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())

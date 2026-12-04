@@ -1,4 +1,4 @@
-# Sightline.  Each recipe is a `sightline` command; `uv run sightline` lists all of them.
+# Sightline development.  Everything a user runs is a `sightline` command (`uv run sightline`).
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -13,6 +13,11 @@ default:
 setup:
     uv sync --all-extras
 
+# format and fix what ruff can
+fmt:
+    uv run ruff format src tests
+    uv run ruff check --fix src tests
+
 # lint, formatting, types and tests
 check:
     uv run ruff check src tests
@@ -20,14 +25,6 @@ check:
     uv run mypy src tests
     uv run pytest -q
 
-# try it without data: a synthetic scene, mapped and scored against its truth (runs/demo)
+# a synthetic scene, mapped and scored against its truth (runs/demo)
 demo:
-    uv run sightline demo --dense
-
-# map a video into a run directory: `just map VIDEO CAMERA [runs/NAME] [options of sightline map]`
-map video camera run="runs/out" *options:
-    uv run sightline map {{video}} --camera {{camera}} --run {{run}} {{options}}
-
-# look at a run's map
-view run="runs/demo":
-    uv run sightline view {{run}}
+    uv run sightline demo

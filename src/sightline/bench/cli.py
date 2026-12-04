@@ -17,12 +17,10 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "settings": ("video", "print every setting with its default and its meaning, as TOML"),
     "map": ("video", "map a video (with its --camera calibration) into a run directory"),
     "view": ("view", "look at a map: rotate it, or --save a PNG"),
-    "report": ("report", "REPORT.md and review/FRAMES.md of a run"),
     "inspect": ("inspect_run", "per-frame health of a run from its logs (works while it runs)"),
     "live-view": ("live_view", "a video of the estimator at work (a run made with --dump)"),
     "passes": ("passes", "do the parts of a run agree where they saw the same space? (--dump)"),
     "score": ("reference", "score a run against a COLMAP reconstruction of the same video"),
-    "truth": ("score", "score a map against a known camera path (the demo's truth.npz)"),
 }
 
 

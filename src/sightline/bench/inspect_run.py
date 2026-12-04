@@ -20,17 +20,37 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 
 from ..frames import KEYFRAME_TRIGGERS
-from .report import quantile_text
 from .review import frame_records, update_counts
 
 MATCHING = ("pnp_median_px", "prior_error_px", "posterior_error_px", "update_improved_share")
 LOAD = ("pnp_inliers", "pnp_coverage", "tracks", "associations", "step_s")
+
+
+def quantile_text(
+    values: npt.ArrayLike,
+    percents: Sequence[int],
+    *,
+    spec: str = ".2f",
+    unit: str = "",
+    sep: str = ", ",
+) -> str:
+    """``"p50 1.23 s, p95 4.56 s"``: percentiles (0-100) formatted with ``spec``; ``–`` if empty.
+
+    Linear-interpolation quantiles.
+    """
+    array = np.asarray(values, np.float64)
+    if array.size == 0:
+        return "–"
+    found = [float(v) for v in np.quantile(array, [p / 100 for p in percents])]
+    return sep.join(f"p{p} {value:{spec}}{unit}" for p, value in zip(percents, found, strict=True))
 
 
 def main(argv: list[str] | None = None) -> int:

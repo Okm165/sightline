@@ -153,19 +153,9 @@ def test_video_command_and_reload(tmp_path: Path) -> None:
     records = frame_records(review, keys=None)
     assert len(records) == 20 and "t" in records[0] and "t" not in frame_records(review)[0]
 
-    from sightline.bench.report import main as report_main
+    from sightline.bench.inspect_run import main as inspect_main
 
-    assert report_main([str(tmp_path / "decoded.npz"), "--review", str(review)]) == 0
-    text = (tmp_path / "REPORT.md").read_text()
-    for heading in ("## 2. Outcome", "## 4. Timeline", "## 6. Gaps", "## 7. Selected prior"):
-        assert heading in text
-    assert "](review/updates/rev_" in text  # links are relative to the report
-    account = (review / "FRAMES.md").read_text()
-    # One table row per frame, one section per per-frame revision, the decision spelled out.
-    assert account.count("](frames/frame_") == 20
-    assert account.count("## Revision ") == update_panels
-    assert "translational flow" in account or "total flow" in account
-    assert "{" not in text.split("## 3.")[1].split("## 4.")[0]  # every parameter was filled in
+    assert inspect_main([str(tmp_path)]) == 0  # the health page reads the run's own logs
 
 
 def test_scaled_video_carries_intrinsics_and_clears_stale_panels(tmp_path: Path) -> None:

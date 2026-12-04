@@ -66,7 +66,6 @@ before and after, and the run's health so far.  After the run:
 | `index.html` | every frame: status, reason, the numbers above, its image and the map change it caused |
 | `frames.jsonl`, `updates.jsonl` | the same records as text, per frame and per revision |
 | `map_updates.mp4`, `map_growth.mp4` | every revision before/after; the surface growing |
-| `FRAMES.md`, `REPORT.md` | the run in words (`sightline report DIR`) |
 
 `sightline inspect DIR` prints it as one page: progress and cost, status breakdown, quantiles of
 every column, why tracks end, the keyframe-trigger histogram, a quarter-by-quarter trend, map
