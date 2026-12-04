@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "sightline"
 version = "0.2.0"
-description = "Frame-driven local visual mapping with bounded probabilistic occupancy"
+description = "Monocular visual odometry and probabilistic surface mapping from one calibrated camera"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
@@ -27,6 +27,9 @@ dependencies = [
   "opencv-python-headless>=4.10",
   "scipy>=1.13",
 ]
+
+[project.urls]
+Repository = "https://github.com/Okm165/sightline"
 
 [project.optional-dependencies]
 bench = [
