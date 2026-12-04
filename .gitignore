@@ -1,0 +1,14 @@
+# environments and caches
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# your videos, calibrations and run outputs
+.data/
+runs/
+
+# your own notes, recipes and tools (`just` imports private/justfile when it exists)
+private/
