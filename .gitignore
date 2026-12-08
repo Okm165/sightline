@@ -6,7 +6,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# your videos, calibrations and run outputs
+# videos, calibrations, run outputs and working notes
 .data/
 runs/
 

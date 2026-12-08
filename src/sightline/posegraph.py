@@ -36,8 +36,8 @@ import scipy.sparse as sparse
 import scipy.sparse.linalg as sparse_linalg
 from scipy.stats import chi2
 
-from .frames import GATE_CONFIDENCE
-from .rigid import skew, so3_log
+from .noise import CONFIDENCE
+from .rigid import skew, so3_exp, so3_log
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -46,8 +46,9 @@ BoolArray = npt.NDArray[np.bool_]
 _SMALL = 1e-9
 # chi^2 quantiles, 7 degrees of freedom.  A loop edge beyond the gates' confidence at the
 # solution disagrees with the rest of the graph by more than its own information allows.
-CHI2_7DOF_99 = float(chi2.ppf(GATE_CONFIDENCE, 7))
+CHI2_7DOF_99 = float(chi2.ppf(CONFIDENCE, 7))
 CHI2_7DOF_MEDIAN = float(chi2.ppf(0.5, 7))
+RELATIVE_TOLERANCE = 1e-6  # a step that buys less than this share of the cost ends the solve
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,16 +90,6 @@ class Sim3:
         return np.asarray(-np.einsum("...ji,...j->...i", self.R, self.t) / self.s[..., None])
 
 
-def _so3_exp(phi: FloatArray) -> FloatArray:
-    theta = np.linalg.norm(phi, axis=-1)[..., None, None]
-    K = skew(phi)
-    small = theta < _SMALL
-    safe = np.where(small, 1.0, theta)
-    a = np.where(small, 1.0, np.sin(safe) / safe)
-    b = np.where(small, 0.5, (1.0 - np.cos(safe)) / safe**2)
-    return np.asarray(np.eye(3) + a * K + b * (K @ K), np.float64)
-
-
 def _w_matrix(phi: FloatArray, sigma: FloatArray) -> FloatArray:
     """``W = A [phi]x + B [phi]x^2 + C I`` with Sophus' branches (``sim_details.hpp``).
 
@@ -137,7 +128,7 @@ def exp(xi: FloatArray) -> Sim3:
     """``(..., 7)`` tangent vectors ``(upsilon, omega, sigma)`` -> similarities."""
     upsilon, phi, sigma = xi[..., :3], xi[..., 3:6], xi[..., 6]
     W = _w_matrix(phi, sigma)
-    return Sim3(_so3_exp(phi), np.einsum("...ij,...j->...i", W, upsilon), np.exp(sigma))
+    return Sim3(so3_exp(phi), np.einsum("...ij,...j->...i", W, upsilon), np.exp(sigma))
 
 
 def log(S: Sim3) -> FloatArray:
@@ -193,6 +184,7 @@ class Solution:
     cost_before: float
     cost_after: float
     iterations: int
+    converged: bool = False  # stopped because a step no longer helped, not at the cap
 
 
 def _cost(whitened: FloatArray, robust: BoolArray, huber: float) -> tuple[float, FloatArray]:
@@ -205,6 +197,94 @@ def _cost(whitened: FloatArray, robust: BoolArray, huber: float) -> tuple[float,
     return float(np.sum(rho)), weight
 
 
+def jacobian(nodes: Sim3, edges: Edges, free: BoolArray) -> sparse.csr_matrix:
+    """The whitened residuals' Jacobian ``(7 m, 7 n_free)`` at ``nodes`` (rows per edge)."""
+    n = nodes.s.shape[0]
+    column = -np.ones(n, np.int64)
+    column[free] = np.arange(int(np.count_nonzero(free)))
+    d = residuals(nodes, edges)
+    L = edges.sqrt_information
+    ad = small_adjoint(d)
+    ad2 = ad @ ad
+    J_a = np.einsum("mij,mjk->mik", L, (np.eye(7) - 0.5 * ad + ad2 / 12.0) @ adjoint(edges.Z))
+    J_b = -np.einsum("mij,mjk->mik", L, np.eye(7) + 0.5 * ad + ad2 / 12.0)
+    rows, cols, values = [], [], []
+    for J, node in ((J_a, edges.a), (J_b, edges.b)):
+        use = np.flatnonzero(free[node])
+        r = (use[:, None, None] * 7 + np.arange(7)[None, :, None]).repeat(7, axis=2)
+        c = (column[node[use]][:, None, None] * 7 + np.arange(7)[None, None, :]).repeat(7, axis=1)
+        rows.append(r.ravel())
+        cols.append(c.ravel())
+        values.append(J[use].ravel())
+    return sparse.csr_matrix(
+        (np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))),
+        shape=(7 * edges.a.size, 7 * int(np.count_nonzero(free))),
+    )
+
+
+def redundancy(nodes: Sim3, edges: Edges, free: BoolArray, groups: list[BoolArray]) -> list[float]:
+    """Each edge group's share of the residual degrees of freedom (Foerstner's redundancy).
+
+    ``r_g = 7 m_g - trace(J_g H^-1 J_g^T)`` with ``H = J^T J``, computed exactly - one
+    back-substitution per row of the group on a single factorisation - for every group but
+    the largest, which takes the rest of the total ``7 m - 7 n_free``.  (A random-probe trace
+    estimate was useless here: with six orders of magnitude between the graph's directions
+    it put the chain's share above its own row count and the links' below zero.)
+    """
+    J = jacobian(nodes, edges, free)
+    H = (J.T @ J).tocsc()
+    unknowns = H.shape[0]
+    factor = sparse_linalg.splu(H + 1e-12 * sparse.identity(unknowns, format="csc"))
+    sizes = [7 * int(np.count_nonzero(g)) for g in groups]
+    largest = int(np.argmax(sizes))
+    total = 7.0 * edges.a.size - unknowns
+    out = [0.0] * len(groups)
+    for k, group in enumerate(groups):
+        if k == largest:
+            continue
+        rows = np.flatnonzero(np.repeat(group, 7))
+        Jg = J[rows]
+        solved = factor.solve(np.asarray(Jg.T.toarray(), np.float64))  # H^-1 J_g^T
+        out[k] = float(sizes[k] - np.sum(Jg.multiply(solved.T)))
+    out[largest] = float(total - sum(out))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class Gravity:
+    """A prior on every node's roll: a hand-held camera is held upright.
+
+    Upright constrains the roll, not the pitch - the camera looks up at ceilings and down at
+    floors, and its image's vertical axis tilts with it - but the image's horizontal axis
+    stays level.  ``axis`` is that axis in the camera frame, ``down`` the world's down;
+    each node's residual ``(R^T axis) . down`` is whitened by ``sigma``, the measured spread
+    of the camera's roll.  One node's prior is weak; a segment's hundreds of keyframes hold
+    its tilt to about a degree, which no loop link may then overturn.
+    """
+
+    axis: FloatArray  # (3,) camera frame: the image's horizontal axis
+    down: FloatArray  # (3,) world frame
+    sigma: float
+
+
+@dataclass(frozen=True, slots=True)
+class Scale:
+    """A measurement of each node's scale: the depth model measured the keyframe's depth in
+    one unit, so its node's scale (map units per output unit) is ``reference`` to within
+    ``sigma`` (of the log; ``inf``: not measured).  Without it nothing in a pose graph of a
+    monocular map says what size a stretch is, and the loop links spread their error into
+    the scales (house video, 100-160 s: x0.12 to x1.42)."""
+
+    reference: FloatArray  # (n,)
+    sigma: FloatArray  # (n,)
+
+
+def _gravity_residuals(nodes: Sim3, gravity: Gravity) -> FloatArray:
+    """``(n,)`` whitened residuals of the gravity prior."""
+    seen = np.einsum("nji,j->ni", nodes.R, gravity.axis)  # R^T axis
+    return np.asarray(seen @ gravity.down / gravity.sigma, np.float64)
+
+
 def optimise(
     initial: Sim3,
     edges: Edges,
@@ -212,11 +292,15 @@ def optimise(
     *,
     huber: float = 3.0,
     iterations: int = 30,
+    gravity: Gravity | None = None,
+    scale: Scale | None = None,
 ) -> Solution:
     """Levenberg-Marquardt over the free nodes (``fixed`` nodes hold the gauge).
 
     Sparse normal equations, solved exactly each step; the damping is Marquardt's (scaled by
-    the Hessian diagonal).  Stops when a step no longer lowers the cost by 1e-10 relative.
+    the Hessian diagonal).  Stops when a step lowers the cost by less than
+    ``RELATIVE_TOLERANCE`` of itself (1e-10 never stopped in the flat valleys of a long
+    chain: house video, 100 s, the cost fell 5.5 % over 550 iterations).
     """
     n = initial.s.shape[0]
     free = ~np.asarray(fixed, bool)
@@ -231,12 +315,17 @@ def optimise(
         d = residuals(state, edges)
         whitened = np.einsum("mij,mj->mi", L, d)
         cost, weight = _cost(whitened, edges.robust, huber)
+        if gravity is not None:
+            cost += float(np.sum(_gravity_residuals(state, gravity)[free] ** 2))
+        if scale is not None:
+            cost += float(np.sum((np.log(state.s / scale.reference) / scale.sigma)[free] ** 2))
         return d, whitened, cost, weight
 
     d, whitened, cost, weight = evaluate(nodes)
     cost_before = cost
     damping = 1e-4
     done = 0
+    converged = False
     for done in range(1, iterations + 1):  # noqa: B007 - the count is reported
         ad = small_adjoint(d)
         ad2 = ad @ ad
@@ -259,6 +348,26 @@ def optimise(
         )
         H = (jacobian.T @ jacobian).tocsc()
         g = jacobian.T @ (whitened * root[:, None]).ravel()
+        if gravity is not None:
+            # d(down . R^T exp(-phi) a)/d phi = down^T R^T [a]x, in each free node's rotation.
+            use = np.flatnonzero(free)
+            block = (
+                np.einsum("i,nli,lk->nk", gravity.down, nodes.R[use], skew(gravity.axis))
+                / gravity.sigma
+            )
+            r_g = _gravity_residuals(nodes, gravity)[use]
+            rows_g = np.repeat(np.arange(use.size), 3)
+            cols_g = (column[use][:, None] * 7 + 3 + np.arange(3)[None, :]).ravel()
+            j_g = sparse.csr_matrix((block.ravel(), (rows_g, cols_g)), shape=(use.size, unknowns))
+            H = (H + j_g.T @ j_g).tocsc()
+            g = g + j_g.T @ r_g.ravel()
+        if scale is not None:
+            # d log s / d sigma = 1 (``exp(delta) @ node`` multiplies the scale by e^sigma).
+            at = column[free] * 7 + 6
+            weight = 1.0 / scale.sigma[free] ** 2
+            prior = sparse.csr_matrix((weight, (at, at)), shape=(unknowns, unknowns))
+            H = (H + prior).tocsc()
+            g[at] += np.log(nodes.s / scale.reference)[free] * weight
         diagonal = sparse.diags(np.maximum(H.diagonal(), 1e-12))
         improved = False
         while damping < 1e10:
@@ -271,25 +380,31 @@ def optimise(
                 gain = (cost - cost_t) / max(cost, 1e-300)
                 nodes, d, whitened, cost, weight = trial, d_t, whitened_t, cost_t, weight_t
                 damping = max(damping / 3.0, 1e-12)
-                improved = gain > 1e-10
+                improved = gain > RELATIVE_TOLERANCE
                 break
             damping *= 5.0
         if not improved:
+            # No step lowers the cost: a minimum - unless the cost is not a number at all.
+            converged = bool(np.isfinite(cost))
             break
     chi2 = np.sum(whitened**2, axis=1)
-    return Solution(nodes, chi2, cost_before, cost, done)
+    return Solution(nodes, chi2, cost_before, cost, done, converged)
 
 
 __all__ = [
     "CHI2_7DOF_99",
     "CHI2_7DOF_MEDIAN",
     "Edges",
+    "Gravity",
+    "Scale",
     "Sim3",
     "Solution",
     "adjoint",
     "exp",
+    "jacobian",
     "log",
     "optimise",
+    "redundancy",
     "residuals",
     "small_adjoint",
 ]

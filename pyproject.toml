@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sightline"
-version = "0.2.0"
-description = "Monocular visual odometry and probabilistic surface mapping from one calibrated camera"
+version = "0.3.0"
+description = "Monocular visual odometry and dense mapping from video: SIFT measurements and a single-image depth model in one Bayesian estimate, loop closure, and a check of the path against the video itself"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
@@ -23,6 +23,7 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
+  "av>=14.0",
   "numpy>=2.0",
   "opencv-python-headless>=4.10",
   "scipy>=1.13",
@@ -32,10 +33,14 @@ dependencies = [
 Repository = "https://github.com/Okm165/sightline"
 
 [project.optional-dependencies]
-bench = [
-  "av>=14.0",
-  "matplotlib>=3.9",
-]
+# the health report's plots and the explore web view
+plot = ["matplotlib>=3.9", "plotly>=5.24"]
+# GPU acceleration through PyTorch: one code path for both vendors (ROCm builds expose
+# AMD GPUs as torch.cuda devices).  Pick the extra matching the host's GPUs.
+rocm = ["torch>=2.13", "triton-rocm>=3.7; sys_platform == 'linux'"]
+cuda = ["torch>=2.13"]
+
+[dependency-groups]
 dev = [
   "mypy>=1.13",
   "pytest>=8.2",
@@ -43,7 +48,7 @@ dev = [
 ]
 
 [project.scripts]
-sightline = "sightline.bench.cli:main"
+sightline = "sightline.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sightline"]
@@ -58,7 +63,7 @@ strict = true
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["cv2", "cv2.*", "scipy", "scipy.*", "av", "av.*", "matplotlib", "matplotlib.*", "mpl_toolkits.*"]
+module = ["cv2", "cv2.*", "scipy", "scipy.*", "av", "av.*", "matplotlib", "matplotlib.*", "plotly", "plotly.*", "triton", "triton.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
@@ -70,9 +75,24 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
-[tool.ruff.lint.per-file-ignores]
-# The review pages are HTML and JavaScript kept next to the code that writes them.
-"src/sightline/bench/review.py" = ["E501"]
 
 [tool.uv]
 package = true
+conflicts = [[{ extra = "rocm" }, { extra = "cuda" }]]
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-rocm", extra = "rocm" },
+  { index = "pytorch-cuda", extra = "cuda" },
+]
+triton-rocm = [{ index = "pytorch-rocm", extra = "rocm" }]
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.2"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true

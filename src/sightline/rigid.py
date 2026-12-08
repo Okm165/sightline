@@ -116,22 +116,6 @@ class Rigid:
             t=np.zeros(3),
         )
 
-    @classmethod
-    def from_rotation_translation(
-        cls,
-        *,
-        rotation: npt.ArrayLike,
-        translation: npt.ArrayLike,
-        source: int,
-        target: int,
-    ) -> Rigid:
-        return cls(
-            source=source,
-            target=target,
-            R=np.asarray(rotation, np.float64),
-            t=np.asarray(translation, np.float64),
-        )
-
     # -- operations ---------------------------------------------------
     def compose(self, other: Rigid) -> Rigid:
         """Compose ``self`` (T_AB) with ``other`` (T_BC) into T_AC."""
@@ -272,29 +256,32 @@ def so3_exp(phi: FloatArray) -> FloatArray:
 def se3_log(rotation: FloatArray, translation: FloatArray) -> FloatArray:
     """Twist ``(omega, rho)`` of a rigid transform, its SE(3) logarithm.
 
-    ``rotation`` and ``translation`` are the two halves of ``T``; the result is the
-    6-vector whose exponential reproduces them (:func:`se3_exp`).  Used to move a pose
-    by a fraction of a correction: the geodesic from the identity to ``T`` is
-    ``exp(t * log(T))``, which is the maximum-entropy interpolation between two poses -
-    the solution of a chain of equal-information relative-motion constraints with both
-    ends fixed.
+    ``rho = V^-1 t`` with ``V^-1 = I - Omega/2 + c Omega^2`` and
+    ``c = (1 - (theta/2) cot(theta/2)) / theta^2``, whose closed form cancels catastrophically
+    for small angles (``1 - cos`` underflows to zero below ~1e-8 rad, and loses digits well
+    above): there the series ``1/12 + theta^2/720 + theta^4/30240`` is used.  The geodesic
+    from the identity to ``T`` is ``exp(s log T)``: how a correction is spread over frames.
     """
     r = _rotation(rotation)
     t = _vector3(translation, "t")
     omega = so3_log(r)
     angle = float(np.linalg.norm(omega))
-    if angle < 1e-8:
-        omega_squared = skew(omega) @ skew(omega)
-        inverse_v = np.eye(3) - 0.5 * skew(omega) + omega_squared / 12.0
-        return np.concatenate((omega, inverse_v @ t))
     omega_hat = skew(omega)
-    coefficient = 1.0 - (angle * np.sin(angle)) / (2.0 * (1.0 - np.cos(angle)))
-    inverse_v = np.eye(3) - 0.5 * omega_hat + (coefficient / angle**2) * (omega_hat @ omega_hat)
+    if angle < 1e-2:
+        c = 1.0 / 12.0 + angle**2 / 720.0 + angle**4 / 30240.0
+    else:
+        half = 0.5 * angle
+        c = (1.0 - half / np.tan(half)) / angle**2
+    inverse_v = np.eye(3) - 0.5 * omega_hat + c * (omega_hat @ omega_hat)
     return np.concatenate((omega, inverse_v @ t))
 
 
 def se3_exp(twist: npt.ArrayLike) -> tuple[FloatArray, FloatArray]:
-    """Rigid transform ``(R, t)`` of a twist ``(omega, rho)``, the inverse of :func:`se3_log`."""
+    """Rigid transform ``(R, t)`` of a twist ``(omega, rho)``, the inverse of :func:`se3_log`.
+
+    The coefficients ``sin/theta``, ``(1 - cos)/theta^2`` and ``(theta - sin)/theta^3`` use
+    their series below 1e-2 rad (the closed forms cancel there).
+    """
     xi = np.array(twist, dtype=np.float64, copy=True)
     if xi.shape != (6,):
         raise ValueError(f"a twist must have shape (6,), got {xi.shape}")
@@ -304,17 +291,15 @@ def se3_exp(twist: npt.ArrayLike) -> tuple[FloatArray, FloatArray]:
     angle = float(np.linalg.norm(omega))
     omega_hat = skew(omega)
     omega_squared = omega_hat @ omega_hat
-    if angle < 1e-8:
-        rotation = np.eye(3) + omega_hat + 0.5 * omega_squared
-        v = np.eye(3) + 0.5 * omega_hat + omega_squared / 6.0
+    if angle < 1e-2:
+        a2 = angle * angle
+        a = 1.0 - a2 / 6.0 + a2 * a2 / 120.0
+        b = 0.5 - a2 / 24.0 + a2 * a2 / 720.0
+        c = 1.0 / 6.0 - a2 / 120.0 + a2 * a2 / 5040.0
     else:
-        sine, cosine = np.sin(angle), np.cos(angle)
-        rotation = (
-            np.eye(3) + (sine / angle) * omega_hat + ((1.0 - cosine) / angle**2) * omega_squared
-        )
-        v = (
-            np.eye(3)
-            + ((1.0 - cosine) / angle**2) * omega_hat
-            + ((angle - sine) / angle**3) * omega_squared
-        )
+        a = np.sin(angle) / angle
+        b = (1.0 - np.cos(angle)) / angle**2
+        c = (angle - np.sin(angle)) / angle**3
+    rotation = np.eye(3) + a * omega_hat + b * omega_squared
+    v = np.eye(3) + b * omega_hat + c * omega_squared
     return rotation, v @ rho

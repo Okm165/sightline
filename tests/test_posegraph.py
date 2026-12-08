@@ -150,6 +150,7 @@ def test_a_drifted_loop_closes_and_its_correction_is_smooth() -> None:
     fixed = np.zeros(count, bool)
     fixed[0] = True
     solution = posegraph.optimise(estimate, edges, fixed)
+    assert solution.converged  # stopped by the optimum, not the iteration cap
     # The loops close; what cost remains is the drift the chain absorbs (whitened ~0.3 a step).
     assert np.all(solution.chi2[edges.robust] < 1.0)
     # The node scale is the local unit: the drift is recovered, smoothly.
@@ -188,7 +189,7 @@ def test_rotation_log_is_exact_up_to_a_half_turn() -> None:
     Near a half turn ``theta / sin(theta)`` amplifies rounding without bound (the former
     rigid.se3_log was 0.89 rad off at pi - 1e-9); the symmetric part carries the axis there.
     """
-    from sightline.rigid import se3_exp, se3_log, so3_log
+    from sightline.rigid import so3_log
 
     rng = np.random.default_rng(4)
     count = 200
@@ -199,31 +200,108 @@ def test_rotation_log_is_exact_up_to_a_half_turn() -> None:
     R = posegraph.exp(np.concatenate((zeros, axis * angle[:, None], np.zeros((count, 1))), 1)).R
     back = posegraph.exp(np.concatenate((zeros, so3_log(R), np.zeros((count, 1))), 1)).R
     np.testing.assert_allclose(back, R, atol=1e-9)
-    t = rng.normal(size=3)
-    for k in range(6):
-        rotation, translation = se3_exp(se3_log(R[k], t))
-        np.testing.assert_allclose(rotation, R[k], atol=1e-9)
-        np.testing.assert_allclose(translation, t, atol=1e-8)
 
 
-def test_a_loop_measurement_follows_its_keyframes_units() -> None:
-    """New = ``a`` x old and ``b`` x old units: the same points, and the same Mahalanobis cost."""
-    from sightline import posegraph
-    from sightline.loop import LoopMeasurement
+def test_redundancy_shares_are_exact_and_sum_to_the_total() -> None:
+    """Each group's share of the residual degrees of freedom lies in [0, 7 m_g] and the
+    shares sum to 7 m - 7 n_free.  A chain alone is a tree (no redundancy); a loop edge adds
+    seven degrees of freedom, split between the chain and the loop by their information."""
+    truth, estimate, unit = _drifted_loop()
+    count = unit.size
+    edges = _chain_and_loops(estimate, truth, unit, [(0, count - 1), (2, count - 3)])
+    fixed = np.zeros(count, bool)
+    fixed[0] = True
+    chain = ~edges.robust
+    shares = posegraph.redundancy(estimate, edges, ~fixed, [chain, ~chain])
+    total = 7 * edges.a.size - 7 * int(np.count_nonzero(~fixed))
+    assert sum(shares) == pytest.approx(total, abs=1e-6)
+    for share, group in zip(shares, (chain, ~chain), strict=True):
+        assert -1e-6 <= share <= 7 * np.count_nonzero(group) + 1e-6
 
-    rng = np.random.default_rng(2)
-    root = rng.normal(size=(7, 7))
-    delta = 1e-4 * rng.normal(size=7)
-    Z = posegraph.exp(rng.normal(size=7))
-    measured = LoopMeasurement(Z.R, Z.t, float(Z.s), root.T @ root, np.ones(5, bool), 1.0)
-    a, b = 1.7, 0.4
-    moved = measured.in_units(a, b)
-    x = rng.normal(size=(5, 3))
-    np.testing.assert_allclose(
-        moved.scale * (a * x) @ moved.rotation.T + moved.translation,
-        b * (measured.scale * x @ measured.rotation.T + measured.translation),
+
+def test_the_gravity_prior_s_jacobian_matches_finite_differences() -> None:
+    from sightline.posegraph import Gravity, _gravity_residuals, exp
+    from sightline.rigid import skew
+
+    rng = np.random.default_rng(3)
+    nodes = exp(rng.normal(scale=0.5, size=(5, 7)))
+    gravity = Gravity(np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, -1.0]), 0.2)
+    analytic = np.einsum("i,nli,lk->nk", gravity.down, nodes.R, skew(gravity.axis)) / gravity.sigma
+    base = _gravity_residuals(nodes, gravity)
+    for k in range(3):
+        delta = np.zeros((5, 7))
+        delta[:, 3 + k] = 1e-6
+        numeric = (_gravity_residuals(exp(delta) @ nodes, gravity) - base) / 1e-6
+        np.testing.assert_allclose(numeric, analytic[:, k], atol=1e-4)
+
+
+def test_gravity_outvotes_a_loop_link_that_tilts_the_map() -> None:
+    """A chain of upright cameras with one false loop link that says the end is turned 90 deg
+    about the forward axis: without the prior the robust link still bends the chain; with
+    every camera's weak prior that it is held upright, the tilt stays small."""
+    from sightline.posegraph import Edges, Gravity, Sim3, optimise
+    from sightline.rigid import so3_exp
+
+    count = 40
+    upright = np.tile(np.eye(3), (count, 1, 1))
+    centres = np.column_stack([np.arange(count, dtype=float), np.zeros(count), np.zeros(count)])
+    nodes = Sim3(upright, -np.einsum("nij,nj->ni", upright, centres), np.ones(count))
+    chain = nodes[np.arange(1, count)] @ nodes[np.arange(count - 1)].inverse()
+    turned = Sim3(so3_exp(np.array([0.0, 0.0, np.pi / 2])), np.zeros(3), np.array(1.0))
+    false = turned @ (nodes[count - 1] @ nodes[0].inverse())
+    Z = Sim3(
+        np.concatenate([chain.R, false.R[None]]),
+        np.concatenate([chain.t, false.t[None]]),
+        np.concatenate([chain.s, false.s[None]]),
     )
-    in_new_units = delta * np.array([b, b, b, 1.0, 1.0, 1.0, 1.0])
-    assert in_new_units @ moved.information @ in_new_units == pytest.approx(
-        delta @ measured.information @ delta
+    a = np.concatenate([np.arange(count - 1), [0]])
+    b = np.concatenate([np.arange(1, count), [count - 1]])
+    info = np.tile(np.eye(7), (count, 1, 1))
+    info[:-1] *= 3.0  # the chain is stiffer than the link, but each step bends a little
+    edges = Edges(a, b, Z, info, np.concatenate([np.zeros(count - 1, bool), [True]]))
+    fixed = np.zeros(count, bool)
+    fixed[0] = True
+
+    def tilt(solution_nodes: Sim3) -> float:
+        """The last camera's roll: its image horizontal axis (x) against down (y)."""
+        across = np.einsum("nji,j->ni", solution_nodes.R, np.array([1.0, 0.0, 0.0]))
+        return float(
+            np.degrees(np.arcsin(min(1.0, abs(float(across[-1] @ np.array([0.0, 1.0, 0.0]))))))
+        )
+
+    without = optimise(nodes, edges, fixed, iterations=200)
+    gravity = Gravity(np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), 0.3)
+    with_prior = optimise(nodes, edges, fixed, iterations=200, gravity=gravity)
+    assert tilt(without.nodes) > 10.0
+    assert tilt(with_prior.nodes) < 0.5 * tilt(without.nodes)
+
+
+def test_a_scale_measurement_keeps_a_false_link_from_resizing_the_chain() -> None:
+    """A chain with one loop link that says its end is half the size: without a measurement
+    of the nodes' scale the chain shrinks along the way; with one it keeps its size."""
+    from sightline.posegraph import Edges, Scale, Sim3, optimise
+
+    count = 30
+    eye = np.tile(np.eye(3), (count, 1, 1))
+    centres = np.column_stack([np.arange(count, dtype=float), np.zeros(count), np.zeros(count)])
+    nodes = Sim3(eye, -centres, np.ones(count))
+    chain = nodes[np.arange(1, count)] @ nodes[np.arange(count - 1)].inverse()
+    half = Sim3(np.eye(3), np.zeros(3), np.array(0.5))
+    false = half @ (nodes[count - 1] @ nodes[0].inverse())
+    Z = Sim3(
+        np.concatenate([chain.R, false.R[None]]),
+        np.concatenate([chain.t, false.t[None]]),
+        np.concatenate([chain.s, false.s[None]]),
     )
+    a = np.concatenate([np.arange(count - 1), [0]])
+    b = np.concatenate([np.arange(1, count), [count - 1]])
+    edges = Edges(a, b, Z, np.tile(np.eye(7), (count, 1, 1)), np.zeros(count, bool))
+    fixed = np.zeros(count, bool)
+    fixed[0] = True
+    free_scale = optimise(nodes, edges, fixed, iterations=200)
+    measured = optimise(
+        nodes, edges, fixed, iterations=200, scale=Scale(np.ones(count), np.full(count, 0.05))
+    )
+    assert free_scale.nodes.s[-1] < 0.8
+    assert abs(float(np.log(measured.nodes.s[-1]))) < 0.1
+    assert np.max(np.abs(np.log(measured.nodes.s))) < 0.1

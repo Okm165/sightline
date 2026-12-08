@@ -1,34 +1,21 @@
-"""Sightline: frame-driven local visual mapping from a calibrated moving camera.
+"""Sightline: monocular visual odometry and dense mapping from a video.
 
-Public boundary: build a :class:`Camera`, wrap each image in a :class:`Frame`
-and call :meth:`Estimator.step`, which returns an immutable :class:`Snapshot`
-holding the frame's status, its pose ``T_CL`` when accepted, and the current
-:class:`MapState` (landmark Gaussians, sparse voxel occupancy, keyframe path).
-The core imports NumPy, OpenCV and SciPy only; decoding and plotting live in
-``sightline.bench``.
+``sightline run VIDEO`` does all of it from a video file (see :mod:`sightline.run`).  As a
+library, :class:`sightline.track.Tracker` is the estimator::
+
+    from sightline import Camera, Settings
+    from sightline.track import Tracker, extract
+
+    tracker = Tracker(Settings(), camera)
+    for frame_id, (timestamp, grey) in enumerate(frames):  # grey: uint8 H x W
+        result = tracker.step(frame_id, timestamp, extract(grey, 2000))
+    path = tracker.map.final_path()                        # frame id -> T_CL
 """
 
 from __future__ import annotations
 
 from .camera import Camera
-from .frames import Config, Frame, LandmarkTable, MapState, Snapshot, Status, TrackView, VoxelMap
-from .pipeline import Estimator
-from .rigid import LOCAL_FRAME_ID, Rigid, rotation_angle_deg
+from .config import Settings
+from .rigid import LOCAL_FRAME_ID, Rigid
 
-__version__ = "0.2.0"
-
-__all__ = [
-    "LOCAL_FRAME_ID",
-    "Camera",
-    "Config",
-    "Estimator",
-    "Frame",
-    "LandmarkTable",
-    "MapState",
-    "Rigid",
-    "Snapshot",
-    "Status",
-    "TrackView",
-    "VoxelMap",
-    "rotation_angle_deg",
-]
+__all__ = ["LOCAL_FRAME_ID", "Camera", "Rigid", "Settings"]

@@ -74,10 +74,6 @@ class Camera:
         matrix.setflags(write=False)
         return matrix
 
-    @property
-    def image_shape(self) -> tuple[int, int]:
-        return (self.height, self.width)
-
     def _pixel_array(self, pixels: npt.ArrayLike) -> FloatArray:
         array = np.asarray(pixels, dtype=np.float64)
         if array.shape == (2,):
